@@ -1,11 +1,13 @@
+#[cfg(feature = "tpm")]
 use crate::tpm::{TpmError, TpmInterface};
 use anyhow::Result;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+// zeroize used for TPM types when feature enabled
 
 /// Hardware abstraction layer for secure key operations
 /// Supports TPM 2.0 and can be extended for secure enclaves
 pub enum HardwareBackend {
+    #[cfg(feature = "tpm")]
     Tpm(TpmInterface),
     Software, // Fallback when hardware unavailable (reduced security)
 }
@@ -22,6 +24,15 @@ pub struct HardwareKey {
 pub enum BackendType {
     Tpm,
     Software,
+}
+
+impl std::fmt::Display for BackendType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BackendType::Tpm => write!(f, "TPM"),
+            BackendType::Software => write!(f, "Software"),
+        }
+    }
 }
 
 /// Hardware abstraction layer
@@ -43,18 +54,27 @@ impl HardwareAbstractionLayer {
     /// Initialize hardware abstraction layer
     /// Attempts to use TPM, falls back to software if unavailable
     pub fn new() -> Result<Self, HalError> {
-        let backend = if crate::tpm::is_tpm_available() {
-            match TpmInterface::new() {
-                Ok(tpm) => HardwareBackend::Tpm(tpm),
-                Err(e) => {
-                    // Log warning but continue with software fallback
-                    eprintln!("Warning: TPM available but initialization failed: {}. Using software fallback.", e);
+        let backend = {
+            #[cfg(feature = "tpm")]
+            {
+                if crate::tpm::is_tpm_available() {
+                    match TpmInterface::new() {
+                        Ok(tpm) => HardwareBackend::Tpm(tpm),
+                        Err(e) => {
+                            eprintln!("Warning: TPM available but initialization failed: {}. Using software fallback.", e);
+                            HardwareBackend::Software
+                        }
+                    }
+                } else {
+                    eprintln!("Warning: TPM not available. Using software fallback with reduced security.");
                     HardwareBackend::Software
                 }
             }
-        } else {
-            eprintln!("Warning: TPM not available. Using software fallback with reduced security.");
-            HardwareBackend::Software
+            #[cfg(not(feature = "tpm"))]
+            {
+                eprintln!("Warning: TPM support not compiled. Using software fallback with reduced security.");
+                HardwareBackend::Software
+            }
         };
 
         Ok(Self { backend })
@@ -65,6 +85,7 @@ impl HardwareAbstractionLayer {
     /// For software: uses OS RNG (reduced security)
     pub fn generate_root_key(&mut self) -> Result<HardwareKey, HalError> {
         match &mut self.backend {
+            #[cfg(feature = "tpm")]
             HardwareBackend::Tpm(tpm) => {
                 // Generate key in TPM (non-extractable)
                 let handle = tpm
@@ -101,6 +122,7 @@ impl HardwareAbstractionLayer {
         derivation_data: &[u8],
     ) -> Result<HardwareKey, HalError> {
         match &mut self.backend {
+            #[cfg(feature = "tpm")]
             HardwareBackend::Tpm(tpm) => {
                 if parent.backend_type != BackendType::Tpm {
                     return Err(HalError::KeyOperationFailed(
@@ -140,6 +162,7 @@ impl HardwareAbstractionLayer {
     /// Get random bytes from hardware RNG
     pub fn get_random(&mut self, num_bytes: usize) -> Result<Vec<u8>, HalError> {
         match &mut self.backend {
+            #[cfg(feature = "tpm")]
             HardwareBackend::Tpm(tpm) => {
                 tpm.get_random(num_bytes)
                     .map_err(|e| HalError::KeyOperationFailed(e.to_string()))
@@ -158,12 +181,13 @@ impl HardwareAbstractionLayer {
     /// Proves the client is running on genuine hardware
     pub fn generate_attestation(
         &mut self,
-        key: &HardwareKey,
-        data: &[u8],
+        _key: &HardwareKey,
+        _data: &[u8],
     ) -> Result<Vec<u8>, HalError> {
         match &mut self.backend {
+            #[cfg(feature = "tpm")]
             HardwareBackend::Tpm(tpm) => {
-                if key.backend_type != BackendType::Tpm {
+                if _key.backend_type != BackendType::Tpm {
                     return Err(HalError::AttestationFailed(
                         "Attestation requires TPM backend".to_string(),
                     ));
@@ -175,7 +199,7 @@ impl HardwareAbstractionLayer {
                     .generate_restricted_key()
                     .map_err(|e| HalError::AttestationFailed(e.to_string()))?;
                 
-                tpm.generate_quote(root_key, data)
+                tpm.generate_quote(root_key, _data)
                     .map_err(|e| HalError::AttestationFailed(e.to_string()))
             }
             HardwareBackend::Software => {
@@ -190,12 +214,20 @@ impl HardwareAbstractionLayer {
 
     /// Check if hardware backend is available
     pub fn is_hardware_available(&self) -> bool {
-        matches!(self.backend, HardwareBackend::Tpm(_))
+        #[cfg(feature = "tpm")]
+        {
+            matches!(self.backend, HardwareBackend::Tpm(_))
+        }
+        #[cfg(not(feature = "tpm"))]
+        {
+            false
+        }
     }
 
     /// Get backend type
     pub fn backend_type(&self) -> BackendType {
         match self.backend {
+            #[cfg(feature = "tpm")]
             HardwareBackend::Tpm(_) => BackendType::Tpm,
             HardwareBackend::Software => BackendType::Software,
         }

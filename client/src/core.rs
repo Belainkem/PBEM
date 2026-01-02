@@ -1,10 +1,11 @@
 use pbem_crypto::encryption::{EncryptionContext, EncryptedMessage};
 use pbem_crypto::key_derivation::{KeyDerivation, MessageKey};
-use pbem_crypto::zkp::{EncryptionProof, EncryptionStatement, EncryptionWitness, MockZkpSystem, ZkpSystem};
+use pbem_crypto::zkp::{EncryptionProof, EncryptionStatement, EncryptionWitness, RealZkpSystem, ZkpSystem, StatementContext};
 use pbem_hardware::HardwareAbstractionLayer;
 use pbem_identity::{EphemeralIdentity, IdentityError};
 use pbem_network::routing::{AnonymousNodeId, AnonymousRouter, node_id_from_identity};
 use pbem_network::traffic::{CoverTrafficGenerator, NetworkPacket};
+use pbem_network::scheduler::TrafficScheduler;
 use pbem_protocol::consensus::{ConsensusProtocol, ConsensusStatus, NodeId};
 use pbem_protocol::message::ProtocolMessage;
 use pbem_protocol::state_machine::{ProtocolStateMachine, ProtocolState};
@@ -29,6 +30,8 @@ pub struct ClientCore {
     zkp_system: Arc<dyn ZkpSystem + Send + Sync>,
     /// Cover traffic generator
     cover_traffic: Arc<RwLock<CoverTrafficGenerator>>,
+    /// Traffic scheduler (epoch-based emission)
+    traffic_scheduler: Arc<RwLock<TrafficScheduler>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,8 +65,9 @@ impl ClientCore {
             state_machine: Arc::new(RwLock::new(ProtocolStateMachine::new())),
             consensus: Arc::new(RwLock::new(None)),
             router: Arc::new(RwLock::new(None)),
-            zkp_system: Arc::new(MockZkpSystem::new()),
+            zkp_system: Arc::new(RealZkpSystem::new()),
             cover_traffic: Arc::new(RwLock::new(CoverTrafficGenerator::default())),
+            traffic_scheduler: Arc::new(RwLock::new(TrafficScheduler::default())),
         })
     }
 
@@ -146,20 +150,62 @@ impl ClientCore {
         // Encrypt message
         let encrypted = enc_ctx.encrypt(plaintext)?;
 
-        // Generate ZKP proof
-        let statement = EncryptionStatement {
-            encrypted: encrypted.clone(),
-            key_id: message_id.to_le_bytes().to_vec(),
-            context_metadata: message_id.to_le_bytes().to_vec(),
-        };
+        // Generate ZKP proof (MANDATORY - operation fails if proof generation fails)
+        // Create statement context (binds proof to session, identity, epoch)
+        let identity = self.identity.read().await;
+        let identity = identity.as_ref().ok_or(ClientError::NotInitialized)?;
+        let identity_id = *identity.public_id();
+        drop(identity);
 
-        let witness = EncryptionWitness {
-            key: message_key,
-            plaintext: plaintext.to_vec(),
-            context: enc_ctx,
-        };
+        let state_machine = self.state_machine.read().await;
+        let epoch = state_machine.epoch();
+        let session_id = state_machine.next_round_id(); // Use round_id as session identifier
+        drop(state_machine);
 
-        let proof = self.zkp_system.prove_encryption(&statement, &witness)?;
+        let mut message_id_bytes = [0u8; 32];
+        message_id_bytes[0..8].copy_from_slice(&message_id.to_le_bytes());
+
+        let statement_context = StatementContext::new(
+            session_id,
+            identity_id,
+            epoch,
+            Some(message_id_bytes),
+        );
+
+        let statement = EncryptionStatement::new(
+            encrypted.clone(),
+            message_id.to_le_bytes().to_vec(),
+            message_id.to_le_bytes().to_vec(),
+            statement_context.clone(),
+        );
+
+        let mut witness = EncryptionWitness::new(
+            message_key,
+            plaintext.to_vec(),
+            enc_ctx,
+        );
+
+        // Bind witness to context (prevents cross-context reuse)
+        witness.bind(statement_context)
+            .map_err(|e| ClientError::ZkpError(
+                pbem_crypto::zkp::ZkpError::InvalidWitness(format!("Context binding failed: {:?}", e))
+            ))?;
+
+        // ENFORCEMENT: Proof generation is mandatory - failure results in operation rejection
+        let proof = self.zkp_system.prove_encryption(&statement, &witness)
+            .map_err(|e| ClientError::ZkpError(e))?;
+        
+        // ENFORCEMENT: Verify proof can be verified (sanity check)
+        let proof_valid = self.zkp_system.verify_encryption(&statement, &proof)
+            .map_err(|e| ClientError::ZkpError(e))?;
+        
+        if !proof_valid {
+            return Err(ClientError::ZkpError(
+                pbem_crypto::zkp::ZkpError::ProofGenerationFailed(
+                    "Generated proof failed verification".to_string()
+                )
+            ));
+        }
 
         // Get state machine
         let mut state_machine = self.state_machine.write().await;
@@ -167,7 +213,23 @@ impl ClientCore {
         let round_id = state_machine.next_round_id();
 
         // Create protocol message
+        // Note: ProtocolMessage::new only takes encrypted, proof, epoch, round_id
+        // Additional proofs (key_usage, ratchet, deletion) are not part of message format in v1.3
         let protocol_message = ProtocolMessage::new(encrypted, proof, epoch, round_id);
+
+        // Schedule message for emission (not immediate)
+        // This decouples message creation from network emission timing
+        let packet = NetworkPacket::from_message(protocol_message.clone())
+            .map_err(|e| ClientError::MessageError(
+                pbem_protocol::message::MessageError::SerializationFailed(e.to_string())
+            ))?;
+        
+        let scheduler = self.traffic_scheduler.write().await;
+        scheduler.schedule_packet(packet).await
+            .map_err(|e| ClientError::MessageError(
+                pbem_protocol::message::MessageError::SerializationFailed(e.to_string())
+            ))?;
+        drop(scheduler);
 
         // Update state machine
         state_machine.start_send()?;
@@ -232,9 +294,50 @@ impl ClientCore {
     }
 
     /// Generate cover traffic packet
+    /// Cover traffic is also scheduled, not emitted immediately
+    /// Cover traffic must be protocol-valid and indistinguishable
     pub async fn generate_cover_traffic(&self) -> Option<NetworkPacket> {
         let mut generator = self.cover_traffic.write().await;
-        generator.generate_if_needed()
+        
+        // Ensure minimum cover traffic rate is maintained
+        let cover_packets = generator.ensure_minimum_rate();
+        
+        if !cover_packets.is_empty() {
+            // Schedule all cover traffic packets for emission
+            let scheduler = self.traffic_scheduler.write().await;
+            for packet in &cover_packets {
+                let _ = scheduler.schedule_packet(packet.clone()).await;
+            }
+            drop(scheduler);
+            cover_packets.first().cloned()
+        } else if let Some(packet) = generator.generate_if_needed() {
+            // Schedule cover traffic for emission
+            let scheduler = self.traffic_scheduler.write().await;
+            let _ = scheduler.schedule_packet(packet.clone()).await;
+            drop(scheduler);
+            Some(packet)
+        } else {
+            None
+        }
+    }
+
+    /// Get packets ready for emission (called by network layer)
+    /// Returns packets scheduled for current slot
+    pub async fn get_ready_packets(&self) -> Vec<NetworkPacket> {
+        let scheduler = self.traffic_scheduler.read().await;
+        scheduler.get_ready_packets().await
+    }
+
+    /// Check if slot should be emitted
+    pub async fn should_emit_slot(&self) -> bool {
+        let scheduler = self.traffic_scheduler.read().await;
+        scheduler.should_emit_slot().await
+    }
+
+    /// Mark slot as emitted
+    pub async fn mark_slot_emitted(&self) {
+        let scheduler = self.traffic_scheduler.read().await;
+        scheduler.mark_slot_emitted().await;
     }
 
     /// Check if identity is expired

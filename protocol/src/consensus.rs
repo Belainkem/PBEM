@@ -1,5 +1,5 @@
 use crate::message::{ConsensusMetadata, ProtocolMessage};
-use pbem_crypto::zkp::{EncryptionProof, EncryptionStatement, ZkpSystem, ZkpError};
+use pbem_crypto::zkp::{EncryptionProof, EncryptionStatement, ZkpSystem, ZkpError, StatementContext};
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -116,20 +116,32 @@ impl ConsensusProtocol {
             });
         }
 
-        // Verify ZKP proof
-        let statement = EncryptionStatement {
-            encrypted: message.encrypted_payload().clone(),
-            key_id: message.message_id().to_vec(),
-            context_metadata: message.consensus_metadata().message_hash().to_vec(),
-        };
+        // ENFORCEMENT: ZKP proof verification is mandatory - failure results in rejection
+        // Create statement context from consensus metadata
+        let context = StatementContext::new(
+            message.consensus_metadata().round_id(),
+            [0; 32], // Identity ID not available in consensus (anonymous)
+            message.consensus_metadata().epoch(),
+            Some(*message.message_id()),
+        );
 
+        let statement = EncryptionStatement::new(
+            message.encrypted_payload().clone(),
+            message.message_id().to_vec(),
+            message.consensus_metadata().message_hash().to_vec(),
+            context,
+        );
+
+        // ENFORCEMENT: Proof verification failure results in consensus rejection
         let proof_valid = zkp_system
             .verify_encryption(&statement, message.encryption_proof())
             .map_err(ConsensusError::ZkpVerificationFailed)?;
 
+        // ENFORCEMENT: Invalid proofs are always rejected - no bypass possible
         let vote = if proof_valid {
             Vote::Accept
         } else {
+            // Proof verification failed - message is rejected
             Vote::Reject
         };
 

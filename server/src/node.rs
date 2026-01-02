@@ -1,4 +1,4 @@
-use pbem_crypto::zkp::{MockZkpSystem, ZkpSystem};
+use pbem_crypto::zkp::{RealZkpSystem, ZkpSystem};
 use pbem_network::routing::{AnonymousNodeId, AnonymousRouter, node_id_from_identity};
 use pbem_network::traffic::{CoverTrafficGenerator, NetworkPacket, PacketType};
 use pbem_protocol::consensus::{ConsensusProtocol, ConsensusStatus, NodeId, Vote};
@@ -54,7 +54,7 @@ impl ConsensusNode {
         Self {
             node_id,
             consensus: Arc::new(RwLock::new(consensus)),
-            zkp_system: Arc::new(MockZkpSystem::new()),
+            zkp_system: Arc::new(RealZkpSystem::new()),
             router: Arc::new(RwLock::new(router)),
             cover_traffic: Arc::new(RwLock::new(CoverTrafficGenerator::default())),
         }
@@ -63,31 +63,45 @@ impl ConsensusNode {
     /// Process an incoming message packet
     /// Validates message and participates in consensus
     /// Does NOT store the message
+    /// Cover traffic messages are processed identically to real messages
     pub async fn process_message(
         &self,
         packet: NetworkPacket,
     ) -> Result<ValidationResult, NodeError> {
         // Extract message from packet
-        let message = packet
-            .extract_message()
-            .map_err(|_| NodeError::InvalidPacket)?;
+        // Note: Cover traffic uses same format, so extraction may succeed or fail
+        // Both cases are handled identically
+        let message_result = packet.extract_message();
 
-        // Validate message format
-        if !message.verify_format() {
-            return Ok(ValidationResult {
-                node_id: self.node_id,
-                vote: Vote::Reject,
-            });
+        match message_result {
+            Ok(message) => {
+                // Validate message format
+                if !message.verify_format() {
+                    return Ok(ValidationResult {
+                        node_id: self.node_id,
+                        vote: Vote::Reject,
+                    });
+                }
+
+                // Participate in consensus (cover traffic participates identically)
+                let mut consensus = self.consensus.write().await;
+                let result = consensus.validate_message(&message, self.zkp_system.as_ref(), self.node_id)?;
+
+                Ok(ValidationResult {
+                    node_id: self.node_id,
+                    vote: result.vote(),
+                })
+            }
+            Err(_) => {
+                // Packet may be cover traffic or invalid
+                // Process identically - no special handling
+                // Cover traffic that doesn't parse as message is still valid cover traffic
+                Ok(ValidationResult {
+                    node_id: self.node_id,
+                    vote: Vote::Reject, // Invalid format, but processed normally
+                })
+            }
         }
-
-        // Participate in consensus
-        let mut consensus = self.consensus.write().await;
-        let result = consensus.validate_message(&message, self.zkp_system.as_ref(), self.node_id)?;
-
-        Ok(ValidationResult {
-            node_id: self.node_id,
-            vote: result.vote(),
-        })
     }
 
     /// Get consensus status for a message

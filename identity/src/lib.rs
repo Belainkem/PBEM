@@ -1,6 +1,8 @@
 pub mod attestation;
 pub mod ephemeral;
 
+pub use ephemeral::EphemeralIdentity;
+
 #[cfg(test)]
 mod tests {
     use super::*;

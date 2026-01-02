@@ -1,0 +1,216 @@
+@startuml PBEM Use Case Diagram
+!theme plain
+skinparam actorStyle awesome
+skinparam usecase {
+    BackgroundColor #E1F5FF
+    BorderColor #0066CC
+}
+
+title PBEM (Private Blockchain-Enabled Messaging) - Use Case Diagram
+
+' Actors
+actor User as user
+actor "Client Application" as client
+actor "Consensus Node" as consensus
+actor "Hardware (TPM/Secure Enclave)" as hardware
+actor "Network Layer" as network
+actor "ZKP System" as zkp
+
+' Use Cases - Identity Management
+package "Identity Management" {
+    usecase "Generate Ephemeral Identity" as UC1
+    usecase "Verify Identity Validity" as UC2
+    usecase "Update Identity Activity" as UC3
+    usecase "Handle Identity Expiration" as UC4
+    usecase "Generate Hardware Attestation" as UC5
+}
+
+' Use Cases - Key Management
+package "Key Management" {
+    usecase "Generate Root Key" as UC6
+    usecase "Derive Session Key" as UC7
+    usecase "Derive Message Key" as UC8
+    usecase "Rotate Keys (Forward Secrecy)" as UC9
+    usecase "Destroy Keys" as UC10
+}
+
+' Use Cases - Message Operations
+package "Message Operations" {
+    usecase "Send Message" as UC11
+    usecase "Receive Message" as UC12
+    usecase "Encrypt Message" as UC13
+    usecase "Decrypt Message" as UC14
+    usecase "Delete Messages (Cryptographic)" as UC15
+    usecase "Pad Message to Constant Size" as UC16
+}
+
+' Use Cases - Zero-Knowledge Proofs
+package "Zero-Knowledge Proofs" {
+    usecase "Generate Encryption Proof" as UC17
+    usecase "Verify Encryption Proof" as UC18
+    usecase "Generate Key Usage Proof" as UC19
+    usecase "Verify Key Usage Proof" as UC20
+}
+
+' Use Cases - Consensus
+package "Consensus Protocol" {
+    usecase "Validate Message Format" as UC21
+    usecase "Verify ZKP Proof" as UC22
+    usecase "Participate in BFT Consensus" as UC23
+    usecase "Accept/Reject Message" as UC24
+    usecase "Track Message Status" as UC25
+}
+
+' Use Cases - Network & Privacy
+package "Network & Privacy" {
+    usecase "Route Message Anonymously" as UC26
+    usecase "Generate Cover Traffic" as UC27
+    usecase "Schedule Traffic Emission" as UC28
+    usecase "Obfuscate Packet Metadata" as UC29
+    usecase "Maintain Constant Traffic Rate" as UC30
+}
+
+' Use Cases - Client Initialization
+package "Client Initialization" {
+    usecase "Initialize Client" as UC31
+    usecase "Connect to Consensus Nodes" as UC32
+    usecase "Setup State Machine" as UC33
+}
+
+' Relationships - User to Client
+user --> UC31 : "starts"
+user --> UC11 : "sends message"
+user --> UC12 : "receives message"
+user --> UC9 : "rotates keys"
+user --> UC15 : "deletes messages"
+
+' Relationships - Client to Hardware
+client --> UC1 : "requests"
+client --> UC5 : "requests"
+client --> UC6 : "requests"
+client --> UC7 : "requests"
+client --> UC8 : "requests"
+
+hardware --> UC1 : "generates"
+hardware --> UC5 : "provides"
+hardware --> UC6 : "generates"
+hardware --> UC7 : "derives"
+hardware --> UC8 : "derives"
+
+' Relationships - Client to Message Operations
+client --> UC11 : "initiates"
+client --> UC12 : "handles"
+client --> UC13 : "performs"
+client --> UC14 : "performs"
+client --> UC16 : "ensures"
+
+UC11 ..> UC13 : "includes"
+UC11 ..> UC16 : "includes"
+UC12 ..> UC14 : "includes"
+
+' Relationships - Client to ZKP
+client --> UC17 : "generates"
+zkp --> UC17 : "creates"
+zkp --> UC18 : "verifies"
+zkp --> UC19 : "generates"
+zkp --> UC20 : "verifies"
+
+UC11 ..> UC17 : "requires"
+UC12 ..> UC18 : "requires"
+
+' Relationships - Client to Consensus
+client --> UC32 : "connects to"
+client --> UC25 : "queries"
+
+consensus --> UC21 : "validates"
+consensus --> UC22 : "verifies"
+consensus --> UC23 : "participates"
+consensus --> UC24 : "decides"
+consensus --> UC25 : "tracks"
+
+UC11 ..> UC23 : "submits to"
+UC12 ..> UC25 : "checks"
+
+' Relationships - Consensus to ZKP
+consensus --> UC18 : "requires"
+UC22 ..> UC18 : "uses"
+
+' Relationships - Client to Network
+client --> UC26 : "routes through"
+client --> UC27 : "generates"
+client --> UC28 : "schedules"
+client --> UC30 : "maintains"
+
+network --> UC26 : "handles"
+network --> UC27 : "generates"
+network --> UC28 : "schedules"
+network --> UC29 : "applies"
+network --> UC30 : "ensures"
+
+UC11 ..> UC26 : "uses"
+UC11 ..> UC27 : "mixes with"
+UC11 ..> UC28 : "schedules"
+
+' Relationships - Identity Management
+client --> UC2 : "checks"
+client --> UC3 : "updates"
+client --> UC4 : "handles"
+
+UC1 ..> UC5 : "requires"
+UC2 ..> UC4 : "may trigger"
+UC3 ..> UC4 : "prevents"
+
+' Relationships - Key Management
+client --> UC9 : "triggers"
+client --> UC10 : "performs"
+
+UC9 ..> UC7 : "generates new"
+UC9 ..> UC10 : "destroys old"
+UC15 ..> UC10 : "triggers"
+
+' Relationships - State Machine
+client --> UC33 : "initializes"
+UC31 ..> UC33 : "includes"
+UC11 ..> UC33 : "updates state"
+UC12 ..> UC33 : "updates state"
+
+' Note: Critical Security Flows
+note right of UC17
+  **MANDATORY**: All messages
+  must include valid ZKP proof.
+  Operation fails if proof
+  generation fails.
+end note
+
+note right of UC22
+  **ENFORCEMENT**: Consensus
+  rejects messages with
+  invalid proofs.
+end note
+
+note right of UC1
+  **EPHEMERAL**: Identity
+  expires after inactivity.
+  Non-recoverable once lost.
+end note
+
+note right of UC9
+  **FORWARD SECRECY**:
+  Old keys destroyed,
+  new keys generated.
+end note
+
+note right of UC15
+  **CRYPTOGRAPHIC DELETION**:
+  Keys destroyed, messages
+  become undecryptable.
+end note
+
+note right of UC27
+  **METADATA RESISTANCE**:
+  Cover traffic hides
+  real message patterns.
+end note
+
+@enduml
+

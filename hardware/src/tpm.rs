@@ -1,5 +1,8 @@
+#[cfg(feature = "tpm")]
 use anyhow::{Context, Result};
+#[cfg(feature = "tpm")]
 use std::sync::Arc;
+#[cfg(feature = "tpm")]
 use tss_esapi::{
     abstraction::cipher::Cipher,
     handles::KeyHandle,
@@ -8,6 +11,7 @@ use tss_esapi::{
     tss2_esys::TSS2_RC,
     Context as TpmContext, TctiNameConf,
 };
+#[cfg(feature = "tpm")]
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive(Debug, thiserror::Error)]
@@ -23,10 +27,12 @@ pub enum TpmError {
 }
 
 /// TPM 2.0 interface for secure key generation and attestation
+#[cfg(feature = "tpm")]
 pub struct TpmInterface {
     context: TpmContext,
 }
 
+#[cfg(feature = "tpm")]
 impl TpmInterface {
     /// Initialize TPM interface
     pub fn new() -> Result<Self, TpmError> {
@@ -128,6 +134,7 @@ impl TpmInterface {
     }
 }
 
+#[cfg(feature = "tpm")]
 impl Drop for TpmInterface {
     fn drop(&mut self) {
         // Clean up TPM context
@@ -136,7 +143,14 @@ impl Drop for TpmInterface {
 }
 
 /// Check if TPM is available on the system
+#[cfg(feature = "tpm")]
 pub fn is_tpm_available() -> bool {
     TctiNameConf::from_environment_variable().is_ok()
+}
+
+/// Check if TPM is available on the system
+#[cfg(not(feature = "tpm"))]
+pub fn is_tpm_available() -> bool {
+    false
 }
 

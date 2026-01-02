@@ -1,0 +1,165 @@
+(*
+ * PBEM Protocol Model for ProVerif
+ * 
+ * Alternative formal model using ProVerif syntax
+ * Models key operations, ZKP enforcement, and consensus
+ *)
+
+free c: channel.
+free c_network: channel [private].
+
+(* Types *)
+type identity.
+type key.
+type message.
+type proof.
+type epoch.
+type node.
+
+(* Functions *)
+fun encrypt(message, key): message.
+fun decrypt(message, key): message.
+reduc decrypt(encrypt(m, k), k) = m.
+
+fun kdf(key, message): key.
+fun hash(message): message.
+
+fun prove(message, key, message): proof.
+fun verify(proof, message): bool.
+
+fun genIdentity(): identity.
+fun genKey(): key.
+
+(* Events for verification *)
+event IdentityCreated(identity).
+event KeyGenerated(identity, key).
+event MessageSent(identity, message).
+event MessageReceived(identity, message).
+event MessageDeleted(message).
+event KeyDestroyed(key).
+event ProofGenerated(proof, message).
+event ProofVerified(proof, message).
+event Consensus(message).
+
+(* Process: Identity Generation *)
+let IdentityGen(id: identity, k: key) =
+  event IdentityCreated(id);
+  event KeyGenerated(id, k);
+  0.
+
+(* Process: Key Derivation *)
+let KeyDerive(k_session: key, msg_id: message, k_msg: key) =
+  k_msg := kdf(k_session, msg_id);
+  0.
+
+(* Process: Message Encryption *)
+let MessageEncrypt(plaintext: message, k_msg: key, enc_msg: message) =
+  enc_msg := encrypt(plaintext, k_msg);
+  0.
+
+(* Process: ZKP Proof Generation *)
+let ZKPProve(enc_msg: message, plaintext: message, k_msg: key, pi: proof) =
+  pi := prove(enc_msg, k_msg, plaintext);
+  event ProofGenerated(pi, enc_msg);
+  0.
+
+(* Process: Message Send (requires proof) *)
+let MessageSend(id: identity, enc_msg: message, pi: proof) =
+  if verify(pi, enc_msg) = true then (
+    event MessageSent(id, enc_msg);
+    out(c_network, (id, enc_msg, pi));
+    0
+  ) else (
+    0
+  ).
+
+(* Process: Message Receive (requires proof verification) *)
+let MessageReceive(id: identity, enc_msg: message, pi: proof, k_msg: key) =
+  if verify(pi, enc_msg) = true then (
+    let plaintext = decrypt(enc_msg, k_msg) in
+    event MessageReceived(id, plaintext);
+    0
+  ) else (
+    0
+  ).
+
+(* Process: Message Delete (key erasure) *)
+let MessageDelete(msg_id: message, k_msg: key, pi: proof) =
+  event KeyDestroyed(k_msg);
+  event MessageDeleted(msg_id);
+  0.
+
+(* Process: Consensus Node *)
+let ConsensusNode(n: node, enc_msg: message, pi: proof) =
+  if verify(pi, enc_msg) = true then (
+    event Consensus(enc_msg);
+    0
+  ) else (
+    0
+  ).
+
+(* Process: Adversary (can observe network) *)
+let Adversary() =
+  in(c_network, (id: identity, enc_msg: message, pi: proof));
+  0.
+
+(* Main Process *)
+process
+  let id: identity = genIdentity() in
+  let k: key = genKey() in
+  (
+    IdentityGen(id, k) |
+    (
+      !(
+        let plaintext: message in
+        let msg_id: message in
+        let k_msg: key = kdf(k, msg_id) in
+        let enc_msg: message = encrypt(plaintext, k_msg) in
+        let pi: proof = prove(enc_msg, k_msg, plaintext) in
+        MessageSend(id, enc_msg, pi)
+      ) |
+      !(
+        in(c_network, (id2: identity, enc_msg2: message, pi2: proof));
+        let k_msg2: key = kdf(k, msg_id2) in
+        MessageReceive(id2, enc_msg2, pi2, k_msg2)
+      ) |
+      !(
+        let msg_id3: message in
+        let k_msg3: key = kdf(k, msg_id3) in
+        let pi3: proof in
+        MessageDelete(msg_id3, k_msg3, pi3)
+      )
+    ) |
+    !(
+      in(c_network, (id4: identity, enc_msg4: message, pi4: proof));
+      ConsensusNode(node1, enc_msg4, pi4)
+    ) |
+    Adversary()
+  ).
+
+(* Security Properties *)
+
+(* Confidentiality: Adversary cannot learn plaintext *)
+query
+  attacker(plaintext).
+
+(* Integrity: Modified messages are rejected *)
+query
+  event(MessageReceived(id, plaintext)) ==>
+  event(MessageSent(id, encrypt(plaintext, k))).
+
+(* Forward Secrecy: Destroyed keys don't reveal past messages *)
+query
+  event(KeyDestroyed(k)) ==>
+  attacker(k).
+
+(* Proof-Bound: Operations require proofs *)
+query
+  event(MessageSent(id, enc_msg)) ==>
+  event(ProofGenerated(pi, enc_msg)).
+
+(* Consensus: Messages require consensus *)
+query
+  event(MessageReceived(id, plaintext)) ==>
+  event(Consensus(encrypt(plaintext, k))).
+

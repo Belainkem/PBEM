@@ -75,7 +75,7 @@ impl ProtocolMessage {
         let consensus_metadata = ConsensusMetadata {
             epoch,
             round_id,
-            message_hash,
+            message_hash: message_hash.into(),
             obfuscated_timestamp,
         };
 

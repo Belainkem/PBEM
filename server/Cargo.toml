@@ -14,3 +14,7 @@ pbem-crypto = { path = "../crypto" }
 pbem-protocol = { path = "../protocol" }
 pbem-network = { path = "../network" }
 
+[[example]]
+name = "consensus_node"
+path = "../examples/consensus_node.rs"
+

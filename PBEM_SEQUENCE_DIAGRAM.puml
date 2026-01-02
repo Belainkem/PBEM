@@ -1,0 +1,165 @@
+@startuml PBEM Sequence Diagram - Message Flow
+!theme plain
+skinparam sequenceMessageAlign center
+skinparam roundcorner 20
+skinparam maxmessagesize 60
+
+title PBEM Message Send/Receive Sequence Diagram
+
+actor User
+participant "Client\nApplication" as Client
+participant "Hardware\n(TPM)" as Hardware
+participant "Key\nDerivation" as Keys
+participant "Encryption\nModule" as Crypto
+participant "ZKP\nSystem" as ZKP
+participant "Network\nLayer" as Network
+participant "Consensus\nNodes" as Consensus
+participant "Receiver\nClient" as Receiver
+
+== Initialization ==
+User -> Client: Initialize Client
+Client -> Hardware: Generate Ephemeral Identity
+Hardware --> Client: Identity + Attestation
+Client -> Keys: Initialize Key Derivation
+Keys -> Hardware: Generate Root Key
+Hardware --> Keys: Root Key Handle
+Client -> Consensus: Connect to Nodes
+Consensus --> Client: Connection Established
+
+== Send Message Flow ==
+User -> Client: Send Message (plaintext)
+activate Client
+
+Client -> Client: Check Identity Validity
+alt Identity Expired
+    Client --> User: Error: Identity Expired
+else Identity Valid
+    Client -> Client: Update Activity Timestamp
+    
+    Client -> Keys: Derive Message Key
+    activate Keys
+    Keys -> Hardware: Derive from Session Key
+    Hardware --> Keys: Message Key
+    Keys --> Client: Message Key
+    deactivate Keys
+    
+    Client -> Crypto: Encrypt Message
+    activate Crypto
+    Crypto -> Crypto: Pad to Constant Size (4KB)
+    Crypto -> Crypto: Hybrid Encryption (PQ + AES-GCM)
+    Crypto --> Client: Encrypted Message
+    deactivate Crypto
+    
+    Client -> ZKP: Generate Encryption Proof
+    activate ZKP
+    ZKP -> ZKP: Create Statement (encrypted, key_id, context)
+    ZKP -> ZKP: Create Witness (key, plaintext)
+    ZKP -> ZKP: Generate Zero-Knowledge Proof
+    ZKP --> Client: Encryption Proof
+    deactivate ZKP
+    
+    Client -> Client: Create Protocol Message
+    note right: Includes:\n- Encrypted Payload\n- ZKP Proof\n- Consensus Metadata\n- Message ID
+    
+    Client -> Network: Schedule Message for Emission
+    activate Network
+    Network -> Network: Generate Cover Traffic
+    Network -> Network: Mix with Real Traffic
+    Network -> Network: Route Anonymously
+    Network -> Consensus: Send Message Packet
+    deactivate Network
+    
+    deactivate Client
+    
+    == Consensus Validation ==
+    activate Consensus
+    Consensus -> Consensus: Validate Message Format
+    alt Invalid Format
+        Consensus --> Network: Reject Message
+        Network --> Client: Rejection Status
+    else Valid Format
+        Consensus -> ZKP: Verify Encryption Proof
+        activate ZKP
+        ZKP -> ZKP: Verify Proof Validity
+        ZKP --> Consensus: Proof Valid/Invalid
+        deactivate ZKP
+        
+        alt Proof Invalid
+            Consensus --> Network: Reject Message
+            Network --> Client: Rejection Status
+        else Proof Valid
+            Consensus -> Consensus: Participate in BFT Consensus
+            Consensus -> Consensus: Vote on Message Acceptance
+            
+            alt Consensus Accepts (f+1 votes)
+                Consensus -> Consensus: Mark Message as Accepted
+                Consensus --> Network: Broadcast Acceptance
+                Network --> Receiver: Forward Message
+                Consensus --> Client: Acceptance Status
+            else Consensus Rejects
+                Consensus --> Network: Reject Message
+                Network --> Client: Rejection Status
+            end
+        end
+    end
+    deactivate Consensus
+end
+
+== Receive Message Flow ==
+activate Receiver
+Network -> Receiver: Receive Message Packet
+Receiver -> Receiver: Check Consensus Status
+alt Message Not Accepted
+    Receiver --> Receiver: Discard Message
+else Message Accepted
+    Receiver -> Keys: Derive Message Key
+    activate Keys
+    Keys -> Hardware: Derive from Session Key
+    Hardware --> Keys: Message Key
+    Keys --> Receiver: Message Key
+    deactivate Keys
+    
+    Receiver -> ZKP: Verify Encryption Proof
+    activate ZKP
+    ZKP -> ZKP: Verify Proof
+    ZKP --> Receiver: Proof Valid
+    deactivate ZKP
+    
+    alt Proof Invalid
+        Receiver --> Receiver: Discard Message
+    else Proof Valid
+        Receiver -> Crypto: Decrypt Message
+        activate Crypto
+        Crypto -> Crypto: Decrypt with Message Key
+        Crypto -> Crypto: Remove Padding
+        Crypto --> Receiver: Plaintext
+        deactivate Crypto
+        
+        Receiver -> User: Deliver Message
+    end
+end
+deactivate Receiver
+
+== Key Rotation (Forward Secrecy) ==
+User -> Client: Rotate Keys
+Client -> Keys: Rotate Session Key
+activate Keys
+Keys -> Keys: Destroy Old Session Key
+Keys -> Hardware: Generate New Session Key
+Hardware --> Keys: New Session Key Handle
+Keys --> Client: New Session Key
+deactivate Keys
+Client --> User: Keys Rotated
+
+== Cryptographic Deletion ==
+User -> Client: Delete Messages
+Client -> Keys: Destroy Message Keys
+activate Keys
+Keys -> Hardware: Destroy Key Handles
+Hardware --> Keys: Keys Destroyed
+Keys --> Client: Confirmation
+deactivate Keys
+note right: Messages become\nundecryptable\n(Forward Secrecy)
+
+@enduml
+

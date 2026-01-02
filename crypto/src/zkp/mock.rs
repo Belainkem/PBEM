@@ -30,10 +30,14 @@ impl ZkpSystem for MockZkpSystem {
         hasher.update(&statement.context_metadata);
         let proof_hash = hasher.finalize();
 
-        Ok(EncryptionProof::new(
+        let envelope = crate::zkp::envelope::ProofEnvelope::new(
+            1, // version
+            crate::zkp::envelope::ProofType::Encryption,
+            proof_hash.into(),
             proof_hash.to_vec(),
             statement.encrypted.to_bytes(),
-        ))
+        );
+        Ok(EncryptionProof::new(envelope))
     }
 
     fn verify_encryption(
@@ -48,7 +52,7 @@ impl ZkpSystem for MockZkpSystem {
         hasher.update(&statement.context_metadata);
         let expected_hash = hasher.finalize();
 
-        Ok(proof.proof_data() == expected_hash.as_slice())
+        Ok(proof.envelope().proof_data() == expected_hash.as_slice())
     }
 
     fn prove_key_usage(
@@ -61,7 +65,14 @@ impl ZkpSystem for MockZkpSystem {
         hasher.update(key_id);
         let proof_hash = hasher.finalize();
 
-        Ok(EncryptionProof::new(proof_hash.to_vec(), key_id.to_vec()))
+        let envelope = crate::zkp::envelope::ProofEnvelope::new(
+            1, // version
+            crate::zkp::envelope::ProofType::KeyUsage,
+            proof_hash.into(),
+            proof_hash.to_vec(),
+            key_id.to_vec(),
+        );
+        Ok(EncryptionProof::new(envelope))
     }
 
     fn verify_key_usage(
@@ -74,12 +85,30 @@ impl ZkpSystem for MockZkpSystem {
         hasher.update(key_id);
         let expected_hash = hasher.finalize();
 
-        Ok(proof.proof_data() == expected_hash.as_slice()
-            && proof.public_inputs() == key_id)
+        Ok(proof.envelope().proof_data() == expected_hash.as_slice()
+            && proof.envelope().public_inputs() == key_id)
     }
 
     fn system_name(&self) -> &str {
         "MockZkpSystem"
+    }
+
+    fn backend(&self) -> &dyn crate::zkp::backend::ProofBackend {
+        // Return a mock backend implementation
+        struct MockBackendImpl;
+        impl crate::zkp::backend::ProofBackend for MockBackendImpl {
+            fn prove(&self, _statement: &dyn crate::zkp::statement::Statement, _witness: &dyn crate::zkp::witness::Witness) -> Result<crate::zkp::envelope::ProofEnvelope, crate::zkp::backend::BackendError> {
+                Err(crate::zkp::backend::BackendError::BackendError("Mock backend cannot generate proofs".to_string()))
+            }
+            fn verify(&self, _statement: &dyn crate::zkp::statement::Statement, _proof: &crate::zkp::envelope::ProofEnvelope) -> Result<bool, crate::zkp::backend::BackendError> {
+                Ok(false)
+            }
+            fn name(&self) -> &str { "MockBackend" }
+            fn version(&self) -> u8 { 1 }
+            fn required_assumptions(&self) -> Vec<crate::zkp::backend::Assumption> { vec![] }
+        }
+        static MOCK_BACKEND: MockBackendImpl = MockBackendImpl;
+        &MOCK_BACKEND
     }
 }
 

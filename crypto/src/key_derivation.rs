@@ -29,12 +29,25 @@ pub struct SessionKey {
 }
 
 /// Message-specific key derived from session key
-#[derive(Clone, ZeroizeOnDrop)]
+#[derive(Clone)]
 pub struct MessageKey {
     /// Key material for this message
     key_material: [u8; 32],
     /// Message identifier
     message_id: u64,
+}
+
+impl Zeroize for MessageKey {
+    fn zeroize(&mut self) {
+        self.key_material.zeroize();
+        self.message_id = 0;
+    }
+}
+
+impl Drop for MessageKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

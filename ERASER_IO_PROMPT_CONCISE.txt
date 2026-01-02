@@ -1,0 +1,61 @@
+Create a system architecture diagram for PBEM (Private Blockchain-Enabled Messaging), a secure messaging system that assumes all infrastructure is hostile.
+
+LAYOUT: Three main sections - Client (left), Network (center), Consensus Nodes (right), with Hardware layer at bottom.
+
+CLIENT SIDE (Left, stacked vertically):
+- User Interface (top)
+- Client API → Client Core → Protocol State Machine
+- Crypto Module: Encryption/Decryption, Key Derivation (HKDF), ZKP System
+- Identity Module: Ephemeral identity, expiration tracking
+- Network Module: Traffic scheduler, cover traffic generator, anonymous router
+- Hardware Abstraction Layer: TPM 2.0 interface, software fallback
+
+NETWORK LAYER (Center, horizontal):
+- Untrusted Internet/Cloud (shown in red, hostile environment)
+- Anonymous Routing: Multi-hop with encrypted metadata
+- Constant-Size Packets: All packets exactly 4KB
+- Cover Traffic: Fake packets mixed with real messages
+
+CONSENSUS NETWORK (Right, network topology):
+- 3-7 Consensus Nodes in P2P network
+- Each node contains: Message Validator, ZKP Verifier, BFT Consensus Engine, Message Status Tracker
+- Nodes communicate via P2P protocol
+- Byzantine Fault Tolerant (handles up to f malicious nodes)
+
+HARDWARE LAYER (Bottom, foundation):
+- TPM 2.0 / Secure Enclave
+- Hardware RNG
+- Non-extractable key storage
+
+DATA FLOWS (show with colored arrows):
+1. SEND FLOW (blue): User → Client → Encrypt → Generate ZKP → Network → Consensus → Verify → Accept/Reject
+2. RECEIVE FLOW (green): Consensus → Network → Client → Verify ZKP → Decrypt → User
+3. KEY FLOW (purple): Hardware → Key Derivation → Session Key → Message Key
+4. CONSENSUS FLOW (orange): Message → Validate → Verify ZKP → BFT Vote → Accept/Reject
+
+TRUST BOUNDARIES (dashed boxes):
+- Trusted: Hardware (green)
+- Partially Trusted: Client Application (yellow)
+- Untrusted: Network (red)
+- Byzantine Tolerant: Consensus Nodes (blue, up to f malicious)
+
+KEY FEATURES TO HIGHLIGHT:
+- Hardware Root of Trust (TPM at foundation)
+- Ephemeral Identities (no persistent storage)
+- Zero-Knowledge Proofs (mandatory for all messages)
+- Proof-Bound Execution (operations fail without valid proofs)
+- Constant-Size Traffic (4KB packets, no size correlation)
+- Cover Traffic (hides real message patterns)
+- BFT Consensus (Byzantine fault tolerant)
+- Forward Secrecy (key rotation destroys old keys)
+
+VISUAL STYLE:
+- Use color coding: Trusted=green, Untrusted=red, Consensus=blue, Network=orange
+- Show encryption with lock icons
+- Show ZKP proofs with checkmark icons
+- Show consensus votes with voting icons
+- Use different arrow styles for different flow types
+- Make trust boundaries prominent with dashed lines
+
+Include component labels, data flow labels, and security annotations.
+

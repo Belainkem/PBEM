@@ -5,10 +5,14 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+[features]
+default = []
+tpm = ["dep:tss-esapi"]
+
 [dependencies]
-tss-esapi.workspace = true
+tss-esapi = { version = "7.6", features = ["generate-bindings"], optional = true }
 thiserror.workspace = true
 anyhow.workspace = true
 zeroize.workspace = true
 rand.workspace = true
-
+sha2 = "0.10"

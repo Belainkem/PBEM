@@ -16,3 +16,7 @@ pbem-protocol = { path = "../protocol" }
 pbem-network = { path = "../network" }
 pbem-hardware = { path = "../hardware" }
 
+[[example]]
+name = "simple_client"
+path = "../examples/simple_client.rs"
+

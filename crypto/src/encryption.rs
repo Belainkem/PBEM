@@ -18,8 +18,8 @@ pub struct EncryptionContext {
     nonce: [u8; 12],
 }
 
-/// Encrypted message with hybrid encryption
-#[derive(Clone)]
+/// Encrypted message with hybrid post-quantum encryption
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct EncryptedMessage {
     /// Post-quantum KEM ciphertext (Kyber)
     kem_ciphertext: Vec<u8>,
@@ -52,7 +52,7 @@ impl EncryptionContext {
         Self { key, nonce }
     }
 
-    /// Encrypt a message with hybrid encryption
+    /// Encrypt a message with hybrid post-quantum encryption
     /// Returns constant-size encrypted message
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<EncryptedMessage, EncryptionError> {
         // Pad plaintext to constant size
@@ -65,7 +65,7 @@ impl EncryptionContext {
         let (kem_ct, kem_ss) = encapsulate(&kem_pk);
 
         // Derive symmetric key from KEM shared secret and message key
-        let symmetric_key = self.derive_symmetric_key(&kem_ss)?;
+        let symmetric_key = self.derive_symmetric_key_pq(&kem_ss)?;
 
         // Encrypt padded message with AES-GCM
         let cipher = Aes256Gcm::new(&symmetric_key);
@@ -99,7 +99,7 @@ impl EncryptionContext {
         );
 
         // Derive symmetric key
-        let symmetric_key = self.derive_symmetric_key(&kem_ss)?;
+        let symmetric_key = self.derive_symmetric_key_pq(&kem_ss)?;
 
         // Decrypt with AES-GCM
         let cipher = Aes256Gcm::new(&symmetric_key);
@@ -154,7 +154,7 @@ impl EncryptionContext {
     }
 
     /// Derive symmetric key from KEM shared secret and message key
-    fn derive_symmetric_key(&self, kem_ss: &SharedSecret) -> Result<Key<Aes256Gcm>, EncryptionError> {
+    fn derive_symmetric_key_pq(&self, kem_ss: &SharedSecret) -> Result<Key<Aes256Gcm>, EncryptionError> {
         use hkdf::Hkdf;
         use sha2::Sha256;
 
@@ -163,7 +163,7 @@ impl EncryptionContext {
         hk.expand(b"PBEM_SYMMETRIC_KEY", &mut okm)
             .map_err(|_| EncryptionError::KeyDerivationFailed)?;
 
-        Key::<Aes256Gcm>::from_slice(&okm).clone().into()
+        Ok(Key::<Aes256Gcm>::from_slice(&okm).clone().into())
     }
 
     /// Get nonce

@@ -1,0 +1,297 @@
+(*
+ * PBEM Protocol Model for Tamarin Prover
+ * 
+ * This model specifies PBEM's protocol operations in Tamarin syntax
+ * for formal verification of security properties.
+ * 
+ * Key components:
+ * - Identity generation and expiration
+ * - Key generation, derivation, and destruction
+ * - Message encryption and ZKP proofs
+ * - Consensus validation
+ * - Proof-bound execution
+ *)
+
+theory PBEM
+begin
+
+(* ============================================================================
+ * Types and Functions
+ * ============================================================================ *)
+
+builtins: hashing, diffie-hellman, signing
+
+(* Entity types *)
+types
+  Identity, Key, Message, Proof, Epoch, Time, Node
+
+(* Functions *)
+functions
+  GenIdentity/1,      (* Identity generation *)
+  GenKey/1,          (* Key generation *)
+  KDF/2,             (* Key derivation *)
+  Encrypt/2,         (* Encryption *)
+  Decrypt/2,         (* Decryption *)
+  Hash/1,            (* Hashing *)
+  Prove/3,           (* Proof generation *)
+  Verify/2,          (* Proof verification *)
+  Vote/2,            (* Consensus voting *)
+  Expired/2          (* Identity expiration check *)
+
+(* ============================================================================
+ * Rules: Identity Lifecycle
+ * ============================================================================ *)
+
+(* Identity generation from TPM *)
+rule IdentityGen:
+  [ TPM($id) ] 
+  --[ KeyGen($id, $k), IdentityCreated($id) ]->
+  [ Identity($id, $k), Key($id, $k) ]
+
+(* Identity expiration *)
+rule IdentityExpire:
+  [ Identity($id, $k), LastActivity($id, $t_old), Fr(~t_new) ]
+  --[ IdentityExpired($id), $t_new - $t_old > T_max ]->
+  [ ExpiredIdentity($id), !Destroyed($k) ]
+
+(* Identity loss (non-recoverable) *)
+rule IdentityLost:
+  [ ExpiredIdentity($id), !Destroyed($k) ]
+  --[ IdentityLost($id), KeyDestroyed($k) ]->
+  [ LostIdentity($id) ]
+
+(* ============================================================================
+ * Rules: Key Lifecycle
+ * ============================================================================ *)
+
+(* Key derivation from session key *)
+rule KeyDerive:
+  [ Key($id, $k_session), Fr(~msg_id) ]
+  --[ KeyDerived($k_msg, $k_session, ~msg_id) ]->
+  [ Key($id, $k_session), MessageKey(~msg_id, $k_msg) ]
+  where $k_msg = KDF($k_session, ~msg_id)
+
+(* Key rotation (forward secrecy) *)
+rule KeyRotate:
+  [ Key($id, $k_old), Fr(~k_new) ]
+  --[ KeyRotated($id, $k_old, ~k_new), KeyDestroyed($k_old) ]->
+  [ Key($id, ~k_new), !Destroyed($k_old) ]
+
+(* Key destruction *)
+rule KeyDestroy:
+  [ Key($id, $k) ]
+  --[ KeyDestroyed($k) ]->
+  [ !Destroyed($k) ]
+
+(* ============================================================================
+ * Rules: Message Operations
+ * ============================================================================ *)
+
+(* Message creation and encryption *)
+rule MessageCreate:
+  [ Identity($id, $k_session), Fr(~plaintext), Fr(~msg_id), Fr(~epoch) ]
+  --[ MessageCreated(~msg_id, $id, ~epoch) ]->
+  [ MessageKey(~msg_id, $k_msg), 
+    Plaintext(~msg_id, ~plaintext),
+    EncryptedMessage(~msg_id, $enc_msg) ]
+  where $k_msg = KDF($k_session, ~msg_id)
+    and $enc_msg = Encrypt(~plaintext, $k_msg)
+
+(* ZKP proof generation for encryption *)
+rule ZKPProve:
+  [ EncryptedMessage($msg_id, $enc_msg),
+    Plaintext($msg_id, $plaintext),
+    MessageKey($msg_id, $k_msg),
+    Identity($id, $k_session),
+    Fr(~epoch) ]
+  --[ ProofGenerated($pi, $enc_msg, $plaintext, $k_msg),
+      ProofBound($pi, $id, ~epoch, $msg_id) ]->
+  [ Proof($pi, $enc_msg, $plaintext, $k_msg),
+    BoundProof($pi, $id, ~epoch, $msg_id) ]
+
+(* Message send (requires proof) *)
+rule MessageSend:
+  [ EncryptedMessage($msg_id, $enc_msg),
+    Proof($pi, $enc_msg, $plaintext, $k_msg),
+    BoundProof($pi, $id, $epoch, $msg_id),
+    Identity($id, $k_session) ]
+  --[ Verify($pi, $enc_msg) = true,
+      MessageSent($msg_id, $id, $epoch) ]->
+  [ SentMessage($msg_id, $enc_msg, $pi) ]
+
+(* Message receive (requires proof verification) *)
+rule MessageReceive:
+  [ SentMessage($msg_id, $enc_msg, $pi),
+    MessageKey($msg_id, $k_msg) ]
+  --[ Verify($pi, $enc_msg) = true,
+      MessageReceived($msg_id) ]->
+  [ ReceivedMessage($msg_id, $plaintext) ]
+  where $plaintext = Decrypt($enc_msg, $k_msg)
+
+(* Message deletion (key erasure) *)
+rule MessageDelete:
+  [ ReceivedMessage($msg_id, $plaintext),
+    MessageKey($msg_id, $k_msg),
+    Fr(~pi_del) ]
+  --[ MessageDeleted($msg_id),
+      KeyDestroyed($k_msg),
+      ProofGenerated(~pi_del, Delete, $msg_id) ]->
+  [ DeletedMessage($msg_id), !Destroyed($k_msg) ]
+
+(* ============================================================================
+ * Rules: Consensus Validation
+ * ============================================================================ *)
+
+(* Node votes on message *)
+rule NodeVote:
+  [ SentMessage($msg_id, $enc_msg, $pi),
+    Node($n) ]
+  --[ Verify($pi, $enc_msg) = true,
+      Vote($n, $msg_id, Accept) ]->
+  [ VoteRecord($n, $msg_id, Accept) ]
+
+(* Node rejects message *)
+rule NodeReject:
+  [ SentMessage($msg_id, $enc_msg, $pi),
+    Node($n) ]
+  --[ Verify($pi, $enc_msg) = false,
+      Vote($n, $msg_id, Reject) ]->
+  [ VoteRecord($n, $msg_id, Reject) ]
+
+(* Consensus achieved (Byzantine fault tolerance) *)
+rule Consensus:
+  [ VoteRecord($n1, $msg_id, Accept),
+    VoteRecord($n2, $msg_id, Accept),
+    VoteRecord($n3, $msg_id, Accept),
+    SentMessage($msg_id, $enc_msg, $pi) ]
+  --[ Consensus($msg_id),
+      |{n: VoteRecord(n, $msg_id, Accept)}| > 2*f,
+      MessageAccepted($msg_id) ]->
+  [ AcceptedMessage($msg_id, $enc_msg) ]
+  where $n1 != $n2 and $n2 != $n3 and $n1 != $n3
+
+(* ============================================================================
+ * Rules: Proof-Bound Execution Enforcement
+ * ============================================================================ *)
+
+(* Operation execution requires proof *)
+rule ExecuteOperation:
+  [ Operation($op, $params),
+    Proof($pi, $op, $params),
+    BoundProof($pi, $id, $epoch, $msg_id) ]
+  --[ Verify($pi, $op) = true,
+      OperationExecuted($op, $params) ]->
+  [ ExecutedOperation($op, $params) ]
+
+(* Operation rejection (no valid proof) *)
+rule RejectOperation:
+  [ Operation($op, $params) ]
+  --[ Verify($pi, $op) = false for all $pi,
+      OperationRejected($op, $params) ]->
+  [ RejectedOperation($op, $params) ]
+
+(* ============================================================================
+ * Adversary Rules
+ * ============================================================================ *)
+
+(* Adversary observes network traffic *)
+rule AdversaryObserve:
+  [ SentMessage($msg_id, $enc_msg, $pi) ]
+  --[ AdversaryObserved($msg_id, $enc_msg) ]->
+  [ AdversaryView($msg_id, $enc_msg) ]
+
+(* Adversary attempts to modify message *)
+rule AdversaryModify:
+  [ AdversaryView($msg_id, $enc_msg),
+    Fr(~fake_msg) ]
+  --[ AdversaryModified($msg_id, ~fake_msg) ]->
+  [ FakeMessage($msg_id, ~fake_msg) ]
+
+(* Adversary attempts to forge proof *)
+rule AdversaryForgeProof:
+  [ FakeMessage($msg_id, $fake_msg),
+    Fr(~fake_pi) ]
+  --[ AdversaryForgedProof(~fake_pi, $fake_msg) ]->
+  [ FakeProof(~fake_pi, $fake_msg) ]
+
+(* ============================================================================
+ * Security Properties (Lemmas)
+ * ============================================================================ *)
+
+(* Confidentiality: Adversary cannot decrypt messages *)
+lemma confidentiality:
+  "All id msg_id enc_msg plaintext k_msg #i #j.
+    AdversaryObserved(msg_id, enc_msg) @ i &
+    Plaintext(msg_id, plaintext) @ j &
+    MessageKey(msg_id, k_msg) @ j
+    ==>
+    (Ex #k. AdversaryKnows(plaintext) @ k) |
+    (Ex #k. AdversaryKnows(k_msg) @ k)"
+
+(* Integrity: Modified messages are rejected *)
+lemma integrity:
+  "All msg_id fake_msg fake_pi #i #j.
+    FakeMessage(msg_id, fake_msg) @ i &
+    FakeProof(fake_pi, fake_msg) @ j &
+    Verify(fake_pi, fake_msg) = false
+    ==>
+    (Ex #k. RejectedOperation(Send, fake_msg) @ k)"
+
+(* Forward Secrecy: Compromised keys don't reveal past messages *)
+lemma forward_secrecy:
+  "All k_old k_new msg_id plaintext enc_msg #i #j #k.
+    KeyDestroyed(k_old) @ i &
+    MessageKey(msg_id, k_old) @ j &
+    EncryptedMessage(msg_id, enc_msg) @ j &
+    Plaintext(msg_id, plaintext) @ j &
+    j < i
+    ==>
+    (Ex #l. AdversaryKnows(plaintext) @ l) |
+    (Ex #l. AdversaryKnows(k_old) @ l)"
+
+(* Proof-Bound Execution: Operations require proofs *)
+lemma proof_bound:
+  "All op params #i.
+    ExecutedOperation(op, params) @ i
+    ==>
+    (Ex pi #j. Proof(pi, op, params) @ j & Verify(pi, op) = true & j < i)"
+
+(* Consensus Safety: Single node cannot fabricate consensus *)
+lemma consensus_safety:
+  "All msg_id #i.
+    Consensus(msg_id) @ i
+    ==>
+    (Ex n1 n2 n3 #j1 #j2 #j3.
+      VoteRecord(n1, msg_id, Accept) @ j1 &
+      VoteRecord(n2, msg_id, Accept) @ j2 &
+      VoteRecord(n3, msg_id, Accept) @ j3 &
+      n1 != n2 & n2 != n3 & n1 != n3 &
+      j1 < i & j2 < i & j3 < i)"
+
+(* Identity Non-Recovery: Expired identities cannot be recovered *)
+lemma identity_non_recovery:
+  "All id #i #j.
+    IdentityLost(id) @ i &
+    j > i
+    ==>
+    (not (Ex #k. Identity(id, k) @ k & k > i))"
+
+(* Message Non-Storage: Messages are not stored persistently *)
+lemma message_non_storage:
+  "All msg_id #i.
+    AcceptedMessage(msg_id, enc_msg) @ i
+    ==>
+    (not (Ex #j. StoredMessage(msg_id) @ j & j >= i))"
+
+(* Cryptographic Deletion: Deleted messages are undecryptable *)
+lemma cryptographic_deletion:
+  "All msg_id k_msg #i #j.
+    MessageDeleted(msg_id) @ i &
+    KeyDestroyed(k_msg) @ i &
+    MessageKey(msg_id, k_msg) @ j &
+    j < i
+    ==>
+    (not (Ex plaintext #k. Decrypt(enc_msg, k) = plaintext @ k & k > i))"
+
+end
+
