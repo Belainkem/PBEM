@@ -1,0 +1,16 @@
+[package]
+name = "pbem-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+
+pbem-crypto = { path = "../crypto" }
+pbem-protocol = { path = "../protocol" }
+pbem-network = { path = "../network" }
+

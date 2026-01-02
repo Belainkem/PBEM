@@ -1,0 +1,22 @@
+[package]
+name = "pbem-crypto"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+x25519-dalek.workspace = true
+pqcrypto-kyber.workspace = true
+pqcrypto-dilithium.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+zeroize.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+
+pbem-hardware = { path = "../hardware" }
+

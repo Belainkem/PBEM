@@ -1,0 +1,17 @@
+[package]
+name = "pbem-identity"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+bincode.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+rand.workspace = true
+
+pbem-hardware = { path = "../hardware" }
+
